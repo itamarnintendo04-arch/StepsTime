@@ -1,16 +1,26 @@
-name: iOS Build
+name: iOS Build & Release
 
 on:
   push:
     branches: [main, "claude/**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     name: Build StepsTime
     runs-on: macos-15-intel
     timeout-minutes: 30
+    env:
+      BUILD_NUMBER: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -26,6 +36,8 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             SYMROOT="$PWD/build" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            MARKETING_VERSION="1.0.$BUILD_NUMBER" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -36,14 +48,14 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Release-iphoneos/StepsTime.app Payload/
-          zip -qry StepsTime-unsigned.ipa Payload
-          ls -lh StepsTime-unsigned.ipa
+          zip -qry StepsTime.ipa Payload
+          ls -lh StepsTime.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: StepsTime-unsigned-ipa
-          path: StepsTime-unsigned.ipa
+          name: StepsTime-ipa
+          path: StepsTime.ipa
           retention-days: 30
 
       - name: Upload build log
@@ -53,3 +65,36 @@ jobs:
           name: build-log
           path: build.log
           if-no-files-found: ignore
+
+      - name: Create GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="v1.0.$BUILD_NUMBER"
+          fi
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          cat > notes.md <<NOTES
+          ## צעדי 😭👣 — גרסה ${TAG#v}
+
+          **מה חדש:** ${COMMIT_MSG}
+
+          ענף: \`${GITHUB_REF_NAME}\` · קומיט: \`${GITHUB_SHA::7}\`
+
+          ### איך מתקינים על האייפון
+          1. מורידים את **StepsTime.ipa** מלמטה (Assets).
+          2. פותחים במחשב את **Sideloadly** או **AltStore** וגוררים אליו את הקובץ.
+          3. מתחברים עם ה-Apple ID ומתקינים לאייפון המחובר.
+          4. באייפון: הגדרות ← כללי ← VPN וניהול מכשירים ← מאשרים את המפתח.
+
+          > הקובץ לא חתום, ולכן צריך כלי התקנה כמו Sideloadly/AltStore. עם Apple ID חינמי צריך לחדש כל 7 ימים.
+          NOTES
+          sed -i '' 's/^          //' notes.md
+          gh release create "$TAG" StepsTime.ipa \
+            --target "$GITHUB_SHA" \
+            --title "צעדי $TAG" \
+            --notes-file notes.md \
+            --latest
